@@ -1,0 +1,4 @@
+[
+ {"title": "Greedy by value per weight", "why": "The classic first answer; usually within a few percent.", "plan": "Sort items by value/weight descending, add each one that still fits."},
+ {"title": "Random restarts with local swaps", "why": "Escapes the greedy's mistakes cheaply.", "plan": "Start from random feasible packings, repeatedly swap one item in and one out when it raises the value, keep the best of 200 restarts."}
+]

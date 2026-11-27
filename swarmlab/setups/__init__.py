@@ -12,7 +12,7 @@ import importlib
 import importlib.util
 from pathlib import Path
 
-BUILTIN = ("classic", "critic", "solo")
+BUILTIN = ("classic", "critic", "solo", "evolve")
 
 
 def load(spec):

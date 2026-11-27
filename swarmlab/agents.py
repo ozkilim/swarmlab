@@ -33,6 +33,18 @@ def agent_cmd():
     return resolve(os.environ.get("SWARM_AGENT"))[1]
 
 
+CURRENT = []          # the agent session this process is running, so a stop can take it down too
+
+
+def kill_current():
+    """Kill the running agent session's whole process group (it runs in its own session)."""
+    for p in list(CURRENT):
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def run_agent(prompt, cwd, logfile, extra_env, timeout):
     """Run one headless agent session. Returns (exit code or 'timeout', seconds, the session's output)."""
     env = dict(os.environ, SWARM_HOME=str(home()), KRYPTOS_SWARM_HOME=str(home()), **extra_env)
@@ -43,6 +55,7 @@ def run_agent(prompt, cwd, logfile, extra_env, timeout):
         out.flush()
         p = subprocess.Popen(agent_cmd(), cwd=str(cwd), stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
                              env=env, text=True, start_new_session=True)
+        CURRENT.append(p)
         try:
             p.communicate(prompt, timeout=timeout)
             code = p.returncode
@@ -50,6 +63,8 @@ def run_agent(prompt, cwd, logfile, extra_env, timeout):
             os.killpg(p.pid, signal.SIGKILL)
             p.wait()
             code = "timeout"
+        finally:
+            CURRENT.remove(p)
     with open(logfile, errors="replace") as f:
         f.seek(start)
         text = f.read()

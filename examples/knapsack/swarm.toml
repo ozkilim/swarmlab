@@ -1,0 +1,31 @@
+# A 0/1 knapsack instance (NP-hard): an optimisation problem for the swarmlab harness.
+[problem]
+name = "knapsack-60"
+description = "Pick items from instance.json with total weight <= capacity and the largest total value."
+
+[prompts]
+worker = "swarm/worker.md"
+ideator = "swarm/ideator.md"
+
+[ideas]
+seed = "swarm/seed_ideas.json"
+id_globs = ["attempts/[0-9]*_*"]
+
+[result]
+card = "results/{id}.json"
+required = ["id", "title", "verdict", "summary"]
+verdicts = ["scored", "untestable"]
+no_code = ["untestable"]
+needs = ["attempts/{id}_solution.json", "attempts/{id}_solve.py"]
+allowed = ["attempts/{id}_solution.json", "attempts/{id}_solve.py", "results/{id}.json", "results/{id}.md"]
+goal = "max"
+
+[commands]
+score = "{python} score.py attempts/{id}_solution.json"
+test = "{python} score.py --strict attempts/{id}_solution.json > /dev/null"
+record = "{python} record.py {id}"
+selftest = "echo [] > /tmp/swarmlab_empty.json && {python} score.py /tmp/swarmlab_empty.json | tail -1 | grep -qx 0"
+
+[git]
+name = "swarm"
+email = "swarm@localhost"

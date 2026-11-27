@@ -8,6 +8,8 @@
   swarm propose --title .. --why .. --plan .. [--clue ..]
   swarm review ID --accept|--reject --reason ..  (the critic's command)
   swarm reopen [--all] | slot -- CMD | selftest
+  swarm new PATH --kind research|optimize        make a new problem repository from a template
+  swarm doctor                                   check that a problem repository is wired up correctly
   swarm role ROLE NAME                           run one role in the foreground (what `up` starts)
 
 The problem is the git repository at --problem (default: $SWARM_PROBLEM, else the current directory); it must have
@@ -21,7 +23,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import agents, core, gitops, roles, setups
+from . import agents, core, gitops, roles, scaffold, setups
 from .manifest import Problem
 
 PKG_PARENT = str(Path(__file__).resolve().parent.parent)
@@ -116,6 +118,15 @@ def cmd_role(p, a):
         os.environ.setdefault("SWARM_AGENT", " ".join(st["agent_cmd"]))
         os.environ.setdefault("SWARM_AGENT_NAME", st.get("agent", ""))
     lab = roles.Lab(p, mod.NAME, st.get("opts"))
+
+    def on_term(signum, frame):              # `swarm down --now`: take the running agent session down with us
+        agents.kill_current()
+        for x in core.load_ideas():          # its idea goes back in the queue without using an attempt
+            if x["status"] == "claimed" and x.get("worker") == a.name:
+                x.update(status="open", attempts=max(0, x.get("attempts", 1) - 1), last_error="stopped by swarm down --now")
+                core.save(x)                 # no lock: the handler may have interrupted a locked section
+        os._exit(1)
+    signal.signal(signal.SIGTERM, on_term)
     return mod.ROLES[a.role](lab, a.name)
 
 
@@ -156,19 +167,24 @@ def cmd_report(p, a):
     by = {}
     for r in runs:
         by.setdefault(r.get("setup", "?"), []).append(r)
-    print("%-10s %8s %8s %8s %8s %8s %9s  %s" % ("setup", "sessions", "agent-h", "ideas+", "results", "no-card",
-                                                 "h/result", "verdicts"))
+    print("%-10s %8s %8s %8s %8s %8s %9s %10s  %s" % ("setup", "sessions", "agent-h", "ideas+", "results", "no-card",
+                                                      "h/result", "best", "verdicts"))
     for s, rs in sorted(by.items()):
         hours = sum(r.get("secs", 0) for r in rs) / 3600
         res = [r for r in rs if r["role"] == "worker" and r["outcome"] in p.r("verdicts")]
         nocard = sum(1 for r in rs if r["outcome"] == "no-card")
-        added = sum(len(r.get("ideas") or []) for r in rs if r["role"] == "ideator")
+        added = sum(len(r.get("ideas") or []) for r in rs if r["role"] in ("ideator", "mutator"))
         v = {}
         for r in res:
             v[r["outcome"]] = v.get(r["outcome"], 0) + 1
         hits = [r for r in res if r["outcome"] in alert_v]
-        print("%-10s %8d %8.1f %8d %8d %8d %9s  %s%s" % (
+        best = None
+        for r in res:
+            if isinstance(r.get("score"), (int, float)) and (best is None or p.better(r["score"], best)):
+                best = r["score"]
+        print("%-10s %8d %8.1f %8d %8d %8d %9s %10s  %s%s" % (
             s, len(rs), hours, added, len(res), nocard, "%.2f" % (hours / len(res)) if res else "-",
+            "-" if best is None else "%g" % best,
             ", ".join("%d %s" % (n, k) for k, n in sorted(v.items())),
             ("   FIRST %s at %s" % (hits[0]["outcome"], hits[0]["t"])) if hits else ""))
     limits = sum(1 for r in runs if r["outcome"].startswith("usage-"))
@@ -198,7 +214,8 @@ def cmd_merge(p, a):
 
 
 def cmd_propose(p, a):
-    i, why = core.propose(a.title, a.why, a.plan, a.clue or "", by=os.environ.get("SWARM_WORKER", "human"), problem=p)
+    i, why = core.propose(a.title, a.why, a.plan, a.clue or "", by=os.environ.get("SWARM_WORKER", "human"), problem=p,
+                          parents=a.parent)
     print("added idea %d" % i if i else "not added: %s" % why)
     return 0 if i else 1
 
@@ -260,6 +277,7 @@ def main(argv=None):
     for f in ("title", "why", "plan"):
         pr.add_argument("--" + f, required=True)
     pr.add_argument("--clue")
+    pr.add_argument("--parent", type=int, action="append", help="idea this one is derived from (repeatable)")
     rv = sub.add_parser("review")
     rv.add_argument("id", type=int)
     rv.add_argument("--accept", action="store_true")
@@ -269,10 +287,21 @@ def main(argv=None):
     ro.add_argument("--all", action="store_true")
     sl = sub.add_parser("slot")
     sl.add_argument("command", nargs=argparse.REMAINDER)
+    nw = sub.add_parser("new", help="make a new problem repository from a template")
+    nw.add_argument("path")
+    nw.add_argument("--kind", choices=("research", "optimize"), default="research")
+    nw.add_argument("--name")
+    nw.add_argument("--description", default="")
+    dc = sub.add_parser("doctor", help="check that a problem repository is wired up correctly")
+    dc.add_argument("--quick", action="store_true", help="skip the selftest hook")
     rl = sub.add_parser("role")
     rl.add_argument("role")
     rl.add_argument("name")
     a = ap.parse_args(argv)
+    if a.cmd == "new":
+        return scaffold.new(a.path, a.kind, a.name, a.description)
+    if a.cmd == "doctor":
+        return 1 if scaffold.doctor(a.problem or os.environ.get("SWARM_PROBLEM") or os.getcwd(), quick=a.quick) else 0
     p = find_problem(a.problem)
     if a.cmd == "slot":
         cmd = a.command[1:] if a.command[:1] == ["--"] else a.command

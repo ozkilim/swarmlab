@@ -19,6 +19,8 @@ Everything the harness knows about a problem comes from this file. A minimal man
 
     [commands]                     # shell commands run in the problem checkout; {id} {card} {python} are filled in
     check = "{python} judge.py {card}"   # protected judge: runs on the worker's checkout, non-zero exit = card refused
+    score = ""                     # optimisation problems: prints the idea's score as its last line (the judge's
+                                   # number, never the agent's); [result] goal = "max" or "min" says which is better
     test = ""                      # after merging one idea; non-zero exit = merge undone
     record = "{python} record.py {id}"   # after a merge passed its test: update the problem's own logs
     full_test = ""                 # every Nth merge
@@ -42,8 +44,9 @@ DEFAULTS = {
     "prompts": {"worker": "swarm/worker.md", "ideator": "swarm/ideator.md", "critic": ""},
     "ideas": {"seed": "", "start_id": 1, "id_globs": []},
     "result": {"card": "results/{id}.json", "required": ["id", "title", "verdict"], "verdicts": ["dead", "untestable"],
-               "alert": [], "no_code": [], "needs": [], "allowed": ["results/{id}.json", "results/{id}.md"]},
-    "commands": {"check": "", "test": "", "record": "", "full_test": "", "selftest": ""},
+               "alert": [], "no_code": [], "needs": [], "allowed": ["results/{id}.json", "results/{id}.md"],
+               "goal": "max"},
+    "commands": {"check": "", "score": "", "test": "", "record": "", "full_test": "", "selftest": ""},
 }
 
 
@@ -143,11 +146,15 @@ class Problem:
     def r(self, key):
         return self.cfg["result"][key]
 
+    def better(self, a, b):
+        """Is score a better than score b?"""
+        return a < b if self.r("goal") == "min" else a > b
+
     def card_path(self, i):
-        return self.r("card").format(id=i)
+        return self.r("card").replace("{id}", str(i))
 
     def patterns(self, key, i):
-        return [p.format(id=i) for p in self.r(key)]
+        return [p.replace("{id}", str(i)) for p in self.r(key)]
 
     def prompt_path(self, kind):
         p = self.cfg["prompts"].get(kind) or ""
@@ -168,4 +175,6 @@ class Problem:
         if not c:
             return ""
         fields.setdefault("python", sys.executable)
-        return c.format(**fields)
+        for k, v in fields.items():          # plain replacement, so other braces (${VAR}, awk '{...}') are left alone
+            c = c.replace("{%s}" % k, str(v))
+        return c

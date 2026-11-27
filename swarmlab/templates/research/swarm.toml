@@ -1,0 +1,28 @@
+# The handshake between this problem and the swarmlab harness (https://github.com/ozkilim/swarmlab).
+# Research mode: each idea ends in a verdict; the judge decides whether a claimed success is real.
+[problem]
+name = "{{NAME}}"
+description = "{{DESCRIPTION}}"
+
+[prompts]
+worker = "swarm/worker.md"
+ideator = "swarm/ideator.md"
+
+[ideas]
+seed = "swarm/seed_ideas.json"
+id_globs = ["attempts/[0-9]*_*"]
+
+[result]
+card = "results/{id}.json"
+required = ["id", "title", "verdict", "summary"]
+verdicts = ["solved", "dead", "untestable", "duplicate"]
+alert = ["solved"]
+no_code = ["untestable", "duplicate"]
+needs = ["attempts/{id}_*.py"]
+allowed = ["attempts/{id}_*.py", "results/{id}.json", "results/{id}.md"]
+
+[commands]
+check = "{python} judge.py {card}"
+test = "for f in attempts/{id}_*.py; do [ -f \"$f\" ] || continue; PYTHONPATH=. {python} \"$f\" > /dev/null || exit 1; done"
+record = "{python} record.py {id}"
+selftest = "{python} judge.py --selftest"

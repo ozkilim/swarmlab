@@ -56,6 +56,29 @@ def _queue_text(ideas, statuses=None):
                      for x in rows) or "(empty)"
 
 
+def best_text(lab, k=5):
+    """The k best scored ideas so far, for {{BEST}} in any prompt."""
+    xs = core.scored(lab.problem)[:k]
+    return "\n".join("- idea %d, score %s: %s. Plan: %s" % (x["id"], x["score"], x["title"], x["plan"][:300]) for x in xs) \
+        or "(no scored ideas yet)"
+
+
+def score_card(lab, wt, i):
+    """(score, None) from the problem's score hook, or (None, why not). (None, None) when there is no hook."""
+    cmd = lab.problem.command("score", id=i, card=lab.problem.card_path(i))
+    if not cmd:
+        return None, None
+    r = subprocess.run(cmd, shell=True, cwd=str(wt), capture_output=True, text=True,
+                       env=dict(os.environ, SWARM_IDEA_FILE=str(core.idea_path(i))))
+    lines = r.stdout.strip().splitlines()
+    try:
+        if r.returncode:
+            raise ValueError
+        return float(lines[-1].split()[-1]), None
+    except (ValueError, IndexError):
+        return None, "the problem's score hook gave no number: %s" % (r.stdout + r.stderr).strip()[-300:]
+
+
 def _ended_on_limit(text, secs, role, name, idea=None):
     kind, wait = core.limit_wait(text)
     if kind:
@@ -107,25 +130,32 @@ def work_once(lab, name, idea):
     log("%s takes idea %d: %s" % (name, i, idea["title"]))
     prompt = lab.problem.fill("worker", ID=i, TITLE=idea["title"], WHY=idea["why"], PLAN=idea["plan"],
                               CLUE=idea.get("clue", ""), WORKER=name, HOURS=hours, SWARM=lab.swarm_cmd(),
-                              CARD=lab.problem.card_path(i), ALLOWED=", ".join(lab.problem.patterns("allowed", i)))
+                              CARD=lab.problem.card_path(i), ALLOWED=", ".join(lab.problem.patterns("allowed", i)),
+                              BEST=best_text(lab), GOAL=lab.problem.r("goal"),
+                              PARENTS=parents_text(lab, idea.get("parents") or []))
     code, secs, text = run_agent(prompt, wt, lab.logfile(name), lab.agent_env(SWARM_WORKER=name, SWARM_IDEA=str(i)),
                                  hours * 3600)
     card, why = read_card(lab, wt, i)
-    sha = None
+    sha = score = None
+    if card and card["verdict"] not in lab.problem.r("no_code"):
+        score, err = score_card(lab, wt, i)
+        if err:
+            card, why = None, err
     if card:
         try:
             sha = commit_files(wt, lab.problem.patterns("allowed", i), "Idea %d: %s (%s)" % (i, card["title"], card["verdict"]))
         except RuntimeError as e:
             card, why = None, "could not commit: %s" % str(e)[:200]
     if card:
-        core.update(i, status="done", done_at=core.now(), verdict=card["verdict"], commit=sha, minutes=round(secs / 60))
+        core.update(i, status="done", done_at=core.now(), verdict=card["verdict"], commit=sha, minutes=round(secs / 60),
+                    score=score)
         for s in card.get("follow_ups") or []:
             core.note_suggestion(i, s)
         if card["verdict"] in lab.problem.r("alert"):
             core.alert("idea %d reports %s (%s): see %s on branch swarm/%s" % (i, card["verdict"].upper(), card["title"],
                                                                              lab.problem.card_path(i), name))
-        core.record_run(role="worker", name=name, idea=i, secs=round(secs), outcome=card["verdict"])
-        log("%s finished idea %d: %s" % (name, i, card["verdict"]))
+        core.record_run(role="worker", name=name, idea=i, secs=round(secs), outcome=card["verdict"], score=score)
+        log("%s finished idea %d: %s%s" % (name, i, card["verdict"], "" if score is None else ", score %s" % score))
         return card["verdict"]
     clean(wt)
     if _ended_on_limit(text, secs, "worker", name, i):   # not the idea's fault: put it back as it was
@@ -147,7 +177,8 @@ def ideate_once(lab, name, n, status=None):
     ideas = core.load_ideas()
     sug = core.home() / "suggestions.jsonl"
     prompt = lab.problem.fill("ideator", N=n, QUEUE=_queue_text(ideas), SWARM=lab.swarm_cmd(),
-                              SUGGESTIONS=sug.read_text() if sug.exists() else "(none)")
+                              SUGGESTIONS=sug.read_text() if sug.exists() else "(none)", BEST=best_text(lab),
+                              GOAL=lab.problem.r("goal"))
     before = {x["id"] for x in ideas}
     env = lab.agent_env(SWARM_WORKER=name)
     if status:
@@ -158,6 +189,45 @@ def ideate_once(lab, name, n, status=None):
     if not _ended_on_limit(text, secs, "ideator", name):
         core.record_run(role="ideator", name=name, secs=round(secs), outcome="added %d" % len(added), ideas=added)
     log("%s added %d ideas (agent exit %s, %d s)" % (name, len(added), code, secs))
+    return added
+
+
+def parents_text(lab, ids):
+    """Each parent's title, score, plan, result card and files, for {{PARENTS}}."""
+    out = []
+    for i in ids:
+        try:
+            x = core.get(i)
+        except OSError:
+            continue
+        files = sorted({str(f.relative_to(lab.root)) for pat in lab.problem.patterns("allowed", i)
+                        for f in lab.root.glob(pat) if f.is_file()})
+        out.append("### Parent idea %d (score %s): %s\nPlan: %s\nIts files in this checkout: %s" % (
+            i, x.get("score"), x["title"], x["plan"], ", ".join(files) or "(none)"))
+    return "\n\n".join(out) or "(no parents)"
+
+
+MUTATE_DEFAULT = Path(__file__).resolve().parent / "prompts" / "mutate.md"
+
+
+def mutate_once(lab, name, parents):
+    """One session that proposes ONE child idea from the given parent ideas (mutation, or crossover if two).
+    Returns the ids it added (the child carries `parents`)."""
+    wt = worktree(lab.root, name, lab.branch)
+    p = lab.problem.prompt_path("mutate")
+    template = (p if p and p.exists() else MUTATE_DEFAULT).read_text()
+    fields = dict(PROBLEM=lab.problem.name, PARENTS=parents_text(lab, parents), BEST=best_text(lab), SWARM=lab.swarm_cmd(),
+                  GOAL=lab.problem.r("goal"), KIND="crossover of these parents" if len(parents) > 1 else "mutation of this parent")
+    for k, v in fields.items():
+        template = template.replace("{{%s}}" % k, str(v))
+    before = {x["id"] for x in core.load_ideas()}
+    code, secs, text = run_agent(template, wt, lab.logfile(name),
+                                 lab.agent_env(SWARM_WORKER=name, SWARM_PARENTS=",".join(map(str, parents))), 3600)
+    clean(wt)
+    added = sorted({x["id"] for x in core.load_ideas()} - before)
+    if not _ended_on_limit(text, secs, "mutator", name):
+        core.record_run(role="mutator", name=name, secs=round(secs), outcome="added %d" % len(added), ideas=added,
+                        parents=parents)
     return added
 
 

@@ -22,10 +22,10 @@ from swarmlab.manifest import parse_toml  # noqa: E402
 FAKE = "%s %s" % (sys.executable, HERE / "fake_agent.py")
 
 
-def toy(tmp=None):
-    """A fresh git copy of the toy problem, with the swarm home inside it."""
-    tmp = Path(tmp or tempfile.mkdtemp()) / "toy"
-    shutil.copytree(REPO / "examples" / "toy-cipher", tmp)
+def toy(example="toy-cipher"):
+    """A fresh git copy of an example problem, with the swarm home inside it."""
+    tmp = Path(tempfile.mkdtemp()) / example
+    shutil.copytree(REPO / "examples" / example, tmp)
     for c in (["init", "-q"], ["symbolic-ref", "HEAD", "refs/heads/main"], ["add", "-A"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "toy"]):
         subprocess.run(["git"] + c, cwd=tmp, check=True)
     os.environ.pop("SWARM_HOME", None)
@@ -160,6 +160,53 @@ def test_setups_load_from_a_file_and_cli_works():
     r = subprocess.run([sys.executable, "-m", "swarmlab", "--problem", str(p.root), "propose", "--title", "Atbash", "--why", "w",
                         "--plan", "p"], capture_output=True, text=True, env=env)
     assert r.returncode == 1 and "same title" in r.stdout
+
+
+def test_scores_come_from_the_judge_and_evolve_breeds_children():
+    import random
+    p, lab = toy("knapsack")
+    for _ in range(2):
+        assert roles.work_once(lab, "w1", core.claim("w1")) == "scored"
+    scores = [core.get(i)["score"] for i in (1, 2)]
+    assert all(isinstance(s, float) and s > 0 for s in scores)
+    roles.merge_ready(lab)
+    assert "| %g |" % max(scores) in (p.root / "results" / "LEADERBOARD.md").read_text().replace(".0 |", " |")
+    mod = setups.load("evolve")
+    rng = random.Random(1)
+    lab.opts.update(fresh=0, crossover=1.0)
+    assert mod.evolve_step(lab, "e1", rng) == "scored"
+    child = core.load_ideas()[-1]
+    assert sorted(child["parents"]) == [1, 2] and isinstance(child["score"], float)
+    roles.merge_ready(lab)
+    assert [x["status"] for x in core.load_ideas()] == ["merged"] * 3
+    mut = [r for r in core.load_runs() if r.get("role") == "mutator"]
+    assert mut and sorted(mut[0]["parents"]) == [1, 2]
+
+
+def test_hook_commands_keep_other_braces():
+    p, lab = toy()
+    p.cfg["commands"]["test"] = "echo ${HOME} {id} | awk '{print $2}'"
+    assert p.command("test", id=7) == "echo ${HOME} 7 | awk '{print $2}'"
+
+
+def test_new_and_doctor():
+    import io
+    import contextlib
+    from swarmlab import scaffold
+    for kind in ("research", "optimize"):
+        d = Path(tempfile.mkdtemp()) / ("p_" + kind)
+        with contextlib.redirect_stdout(io.StringIO()):
+            scaffold.new(str(d), kind, description="test problem")
+        subprocess.run(["git", "add", "-A"], cwd=d, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "s"], cwd=d, check=True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            assert scaffold.doctor(d) == 0, out.getvalue()
+        assert "ready" in out.getvalue()
+        txt = (d / "swarm.toml").read_text()
+        (d / "swarm.toml").write_text(txt.replace('allowed = [', 'allowed = ["swarm.toml", ', 1))
+        with contextlib.redirect_stdout(io.StringIO()):
+            assert scaffold.doctor(d) > 0                    # letting workers edit the manifest is refused
 
 
 if __name__ == "__main__":

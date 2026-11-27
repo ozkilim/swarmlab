@@ -17,4 +17,4 @@ swarm = "swarmlab.cli:main"
 include = ["swarmlab*"]
 
 [tool.setuptools.package-data]
-swarmlab = ["prompts/*.md"]
+swarmlab = ["prompts/*.md", "templates/*/*", "templates/*/swarm/*"]

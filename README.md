@@ -5,6 +5,8 @@ it. The harness knows nothing about any problem: a problem is a git repository w
 
 ```
 pip install -e ~/swarmlab                     # or: export PYTHONPATH=~/swarmlab and use python -m swarmlab
+swarm new ~/my-problem --kind optimize        # a problem repository from a template (or --kind research)
+swarm --problem ~/my-problem doctor           # is it wired up correctly?
 cd my-problem-repo
 swarm up --setup classic --workers 3 --agent fable --slots 2
 swarm status            # queue, who has what, alerts
@@ -21,9 +23,11 @@ swarm down              # finish current sessions, then stop   (--now: kill)
   `{{N}} {{QUEUE}} {{SUGGESTIONS}} {{SWARM}}` (ideator). `{{SWARM}}` is the command an agent uses to call the
   harness, e.g. `{{SWARM}} propose ...` or `{{SWARM}} slot -- python heavy_job.py`.
 * `[result]` where a worker's result card goes, its required keys, the allowed verdicts, which verdicts raise an
-  alert, which files a worker may leave (everything else is thrown away) and which must exist.
+  alert, which files a worker may leave (everything else is thrown away) and which must exist; for optimisation,
+  `goal = "max"` or `"min"`.
 * `[commands]` the problem's hooks, run as shell commands with `{id} {card} {python}` filled in:
   `check` (the protected judge: runs on the worker's checkout before anything is committed; non-zero = refused),
+  `score` (optimisation: prints the attempt's score as its last line; the swarm only ever uses this number),
   `test` (after merging one idea; non-zero = merge undone), `record` (update the problem's own logs after a merge),
   `full_test` (every 10th merge), `selftest`.
 * `[ideas]` seed ideas and how to number new ones; `[git]` the commit identity.
@@ -35,10 +39,14 @@ swarm down              # finish current sessions, then stop   (--now: kill)
 | `classic` | N workers on a shared queue, 1 ideator that tops the queue up when it runs low, 1 merger |
 | `critic` | classic, but new ideas arrive as *proposed* and a critic agent accepts or rejects each one first |
 | `solo` | N independent agents: each invents one idea, then tests it itself; no shared ideator |
+| `evolve` | evolutionary search (FunSearch / AlphaEvolve style): parents picked from the best scored ideas by tournament, an agent proposes a child (mutation, or crossover of two), the child is tested and scored. Options `population`, `tournament`, `crossover`, `fresh` |
 
-Write your own: copy [swarmlab/setups/classic.py](swarmlab/setups/classic.py) anywhere, change it, and run
+Every idea records its `parents`, so lineage is kept for any setup. Write your own: copy [swarmlab/setups/classic.py](swarmlab/setups/classic.py) anywhere, change it, and run
 `swarm up --setup ./my_setup.py`. The building blocks are in [swarmlab/roles.py](swarmlab/roles.py):
-`work_once`, `ideate_once`, `review_once`, `merge_ready` and the `*_loop` versions. Options reach a setup through
+`work_once`, `ideate_once`, `mutate_once`, `review_once`, `merge_ready` and the `*_loop` versions, plus
+`core.scored()` for the population. Some setups worth trying: islands (several evolve populations that rarely
+swap parents), a planner that writes a research agenda the ideator follows, debate (two agents argue over an idea
+before it is queued), cheap-model workers with an expensive-model critic. Options reach a setup through
 `--workers N` and `--set key=value` (read with `lab.opt("key", default)`).
 
 ## What the harness does for every setup
@@ -51,6 +59,7 @@ Write your own: copy [swarmlab/setups/classic.py](swarmlab/setups/classic.py) an
   back in the queue (twice at most).
 * **Usage limits do not burn ideas.** A session that ends on a usage limit or a login failure puts its idea back
   without using an attempt, and every role waits until the reset time the message names.
+* **A stop really stops.** `swarm down --now` kills the running agent sessions too and puts their ideas back.
 * **CPU slots**: `{{SWARM}} slot -- CMD` runs at most `--slots K` heavy jobs at once.
 * **A run log** (`.swarm/runs.jsonl`): one line per agent session with setup, role, seconds and outcome. That is what
   `swarm report` compares, so two setups can be judged on the same problem by results per agent-hour and time to
@@ -58,9 +67,23 @@ Write your own: copy [swarmlab/setups/classic.py](swarmlab/setups/classic.py) an
 
 ## Trying setups against each other
 
-`examples/toy-cipher` is a problem with a planted answer (`judge.py` knows it; the agents do not). Copy it into a
-fresh git repository, run each setup on it with the same agent, and compare `swarm report`: how many sessions and
-agent-hours each needed before the first `solved`. Use a separate `SWARM_HOME` (or a separate copy) per setup.
+Two examples to race setups on, each copied into a fresh git repository per setup:
+
+* `examples/toy-cipher` (research): a planted answer `judge.py` knows and the agents do not. Compare sessions and
+  agent-hours before the first `solved`.
+* `examples/knapsack` (optimisation): a 60-item 0/1 knapsack, NP-hard in general, with a known optimum kept out of
+  the repository. Compare the best score each setup reaches per agent-hour.
+
+`swarm report` prints, per setup, sessions, agent-hours, ideas added, results, hours per result, the best score and
+when the first alert-level result appeared.
+
+## Adding a new problem
+
+`swarm new PATH --kind research|optimize` writes a working skeleton (manifest, agents' README, a judge or scorer
+with a TODO, prompts, record step). Fill in the judge, the README and a few seed ideas, then `swarm doctor` until it
+says ready. The [swarm-problem skill](skills/swarm-problem/SKILL.md) walks an agent (or you) through all of it,
+including how to write a judge the swarm cannot fool. For Claude Code, link it once:
+`ln -s ~/swarmlab/skills/swarm-problem ~/.claude/skills/swarm-problem`.
 
 ## Tests
 

@@ -98,10 +98,12 @@ def next_id(ideas, problem=None):
     return max(used, default=0) + 1
 
 
-def propose(title, why, plan, clue="", by="human", problem=None, status=None):
+def propose(title, why, plan, clue="", by="human", problem=None, status=None, parents=None):
     """Add an idea. Returns (id, None), or (None, reason) if it repeats a queued idea.
     New ideas are 'open' unless the setup asks for review first (SWARM_PROPOSE_STATUS=proposed)."""
     status = status or os.environ.get("SWARM_PROPOSE_STATUS", "open")
+    if parents is None and os.environ.get("SWARM_PARENTS"):       # set by the evolve setup for its child ideas
+        parents = [int(x) for x in os.environ["SWARM_PARENTS"].split(",") if x]
     with locked():
         ideas = load_ideas()
         for x in ideas:
@@ -109,7 +111,7 @@ def propose(title, why, plan, clue="", by="human", problem=None, status=None):
                 return None, "same title as idea %s" % x["id"]
         i = next_id(ideas, problem)
         save({"id": i, "title": title.strip(), "why": why.strip(), "plan": plan.strip(), "clue": (clue or "").strip(),
-              "status": status, "proposed_by": by, "proposed_at": now(), "attempts": 0})
+              "status": status, "proposed_by": by, "proposed_at": now(), "attempts": 0, "parents": parents or []})
         return i, None
 
 
@@ -122,6 +124,12 @@ def claim(worker, status="open", pick=None):
                 save(x)
                 return x
     return None
+
+
+def scored(problem, statuses=("done", "merged")):
+    """Ideas with a judge's score, best first (the population for evolutionary setups)."""
+    xs = [x for x in load_ideas() if x["status"] in statuses and isinstance(x.get("score"), (int, float))]
+    return sorted(xs, key=lambda x: x["score"], reverse=problem.r("goal") != "min")
 
 
 def update(i, **fields):
