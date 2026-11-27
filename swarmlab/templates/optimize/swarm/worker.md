@@ -1,4 +1,4 @@
-You are worker **{{WORKER}}** in a swarm attacking {{PROBLEM_NAME}} in this repository (read README.md first). Work on ONE idea, then
+You are worker **{{WORKER}}** in a swarm attacking {{PROBLEM}} in this repository (read README.md first). Work on ONE idea, then
 stop. Nobody is watching; do not ask questions. You have {{HOURS}} hours, but a few minutes should do.
 
 Idea {{ID}}: **{{TITLE}}**

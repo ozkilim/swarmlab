@@ -29,7 +29,7 @@ swarm down              # finish current sessions, then stop   (--now: kill)
   `check` (the protected judge: runs on the worker's checkout before anything is committed; non-zero = refused),
   `score` (optimisation: prints the attempt's score as its last line; the swarm only ever uses this number),
   `test` (after merging one idea; non-zero = merge undone), `record` (update the problem's own logs after a merge),
-  `full_test` (every 10th merge), `selftest`.
+  `full_test` (every 10th merge), `selftest` (run by `swarm doctor`).
 * `[ideas]` seed ideas and how to number new ones; `[git]` the commit identity.
 
 **The setup** (architecture) is a small Python module: which roles run, how many, and what each does. Built in:
@@ -43,8 +43,10 @@ swarm down              # finish current sessions, then stop   (--now: kill)
 
 Every idea records its `parents`, so lineage is kept for any setup. Write your own: copy [swarmlab/setups/classic.py](swarmlab/setups/classic.py) anywhere, change it, and run
 `swarm up --setup ./my_setup.py`. The building blocks are in [swarmlab/roles.py](swarmlab/roles.py):
-`work_once`, `ideate_once`, `mutate_once`, `review_once`, `merge_ready` and the `*_loop` versions, plus
-`core.scored()` for the population. Some setups worth trying: islands (several evolve populations that rarely
+`session` (one agent session of any prompt kind: the primitive everything else uses), `work_once`,
+`ideate_once`, `mutate_once`, `review_once`, `merge_ready`, `loop` (repeat a step until STOP) and
+`claim_and_work`, plus `core.scored()` for the population. A new prompt kind needs only a file: a session of kind
+`summarise` uses the problem's `[prompts] summarise`, else `swarmlab/prompts/summarise.md`. Some setups worth trying: islands (several evolve populations that rarely
 swap parents), a planner that writes a research agenda the ideator follows, debate (two agents argue over an idea
 before it is queued), cheap-model workers with an expensive-model critic. Options reach a setup through
 `--workers N` and `--set key=value` (read with `lab.opt("key", default)`).

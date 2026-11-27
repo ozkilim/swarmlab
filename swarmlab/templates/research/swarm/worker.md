@@ -1,4 +1,4 @@
-You are worker **{{WORKER}}** in a swarm working on {{PROBLEM_NAME}} in this repository (read README.md first).
+You are worker **{{WORKER}}** in a swarm working on {{PROBLEM}} in this repository (read README.md first).
 Test ONE idea to the repository's standard, record the result, and stop. Nobody is watching; do not ask questions.
 You have about {{HOURS}} hours.
 

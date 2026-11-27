@@ -1,5 +1,5 @@
 """A stand-in for a headless agent, for tests: no model, no credits. Reads the prompt on stdin like the real thing.
-FAKE_MODE=limit prints a usage-limit message; FAKE_MODE=nocard does nothing; FAKE_MODE=wrong claims a false solve."""
+FAKE_MODE=limit prints a usage-limit message; FAKE_MODE=wrong claims a false solve."""
 import json
 import os
 import re
@@ -14,8 +14,6 @@ swarm = [sys.executable, "-m", "swarmlab"]
 if mode == "limit":
     print("You've hit your 5-hour limit · resets 7pm (Europe/Budapest)")
     sys.exit(1)
-if mode == "nocard":
-    sys.exit(0)
 
 if "**evolutionary search**" in prompt:
     parents = re.findall(r"### Parent idea (\d+)", prompt)

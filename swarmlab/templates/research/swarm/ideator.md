@@ -1,4 +1,4 @@
-You are the idea generator for a swarm working on {{PROBLEM_NAME}} in this repository (read README.md first).
+You are the idea generator for a swarm working on {{PROBLEM}} in this repository (read README.md first).
 Add up to {{N}} NEW ideas, then stop. Do not run experiments or edit files. Nobody is watching.
 
 Everything tried so far (do not repeat or slightly vary these):

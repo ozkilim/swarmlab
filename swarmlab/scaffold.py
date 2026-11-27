@@ -1,166 +1,135 @@
 """`swarm new` (make a problem repository from a template) and `swarm doctor` (check one is wired up correctly)."""
+import fnmatch
 import json
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
-from .manifest import DEFAULTS, Problem
+from .gitops import git
+from .manifest import DEFAULTS, PLACEHOLDERS, Problem
 
 TEMPLATES = Path(__file__).resolve().parent / "templates"
-WORKER_NEEDS = ("ID", "TITLE", "PLAN", "CARD")
-IDEATOR_NEEDS = ("N", "SWARM")
+NEEDED = {"worker": ("ID", "TITLE", "PLAN", "CARD"), "ideator": ("N", "SWARM")}
 
 
 def new(path, kind, name=None, description=""):
     dest = Path(path).resolve()
     if dest.exists() and any(dest.iterdir()):
         raise SystemExit("%s exists and is not empty" % dest)
-    src = TEMPLATES / kind
-    if not src.exists():
-        raise SystemExit("unknown kind %r (research or optimize)" % kind)
     name = name or dest.name
-    shutil.copytree(src, dest, dirs_exist_ok=True)
+    shutil.copytree(TEMPLATES / kind, dest, dirs_exist_ok=True)
     for f in dest.rglob("*"):
         if f.is_file():
-            t = f.read_text()
-            t = t.replace("{{NAME}}", name).replace("{{PROBLEM_NAME}}", name).replace("{{DESCRIPTION}}", description or "TODO")
-            f.write_text(t)
+            f.write_text(f.read_text().replace("{{NAME}}", name).replace("{{DESCRIPTION}}", description or "TODO"))
     for d in ("results", "attempts"):
         (dest / d).mkdir(exist_ok=True)
         (dest / d / ".gitkeep").write_text("")
     (dest / ".gitignore").write_text(".swarm/\n__pycache__/\n")
-    if not (dest / ".git").exists():
-        subprocess.run(["git", "init", "-q"], cwd=dest, check=True)
-        subprocess.run(["git", "symbolic-ref", "HEAD", "refs/heads/main"], cwd=dest, check=True)
-    todo = "judge.py (is_solution)" if kind == "research" else "score.py (score)"
+    git("init", "-q", cwd=dest)
+    git("symbolic-ref", "HEAD", "refs/heads/main", cwd=dest)
     print("""made %s problem %r at %s
 
 Next:
   1. Describe the problem for agents in README.md (what a solution looks like, file formats, the rules).
   2. Write the real %s: recompute everything, trust nothing the agent wrote.
   3. Adjust swarm/worker.md and swarm/ideator.md, and put a few starting ideas in swarm/seed_ideas.json.
-  4. swarm --problem %s doctor        (until it says ready)
-  5. git add -A && git commit -m "Problem setup"
-  6. swarm --problem %s up --setup %s --workers 2 --agent haiku     (cheap trial run first)""" % (
-        kind, name, dest, todo, dest, dest, "classic" if kind == "research" else "evolve"))
+  4. git add -A && git commit -m "Problem setup"
+  5. swarm --problem %s doctor        (fix, commit, repeat until it says ready)
+  6. swarm --problem %s up --setup %s --workers 1 --agent haiku     (a cheap trial run first)""" % (
+        kind, name, dest, "judge.py (is_solution)" if kind == "research" else "score.py (score)", dest, dest,
+        "classic" if kind == "research" else "evolve"))
 
 
 def doctor(root, quick=False):
     """Print PASS / WARN / FAIL lines. Returns the number of failures."""
-    root = Path(root).resolve()
-    fails = []
+    root, fails = Path(root).resolve(), []
 
-    def ok(msg):
-        print("PASS  " + msg, flush=True)
+    def say(level, msg):
+        print("%-5s %s" % (level, msg), flush=True)
+        if level == "FAIL":
+            fails.append(msg)
 
-    def warn(msg):
-        print("WARN  " + msg)
-
-    def fail(msg):
-        print("FAIL  " + msg)
-        fails.append(msg)
-
-    r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True)
-    if r.returncode:
-        fail("%s is not inside a git repository (git init, then commit the problem files)" % root)
-        return len(fails)
+    if git("rev-parse", "--show-toplevel", cwd=root, check=False).returncode:
+        say("FAIL", "%s is not inside a git repository (git init, then commit the problem files)" % root)
+        return 1
     try:
         p = Problem(root)
-        ok("swarm.toml parses: problem %r" % p.name)
-    except Exception as e:                      # noqa: BLE001
-        fail("swarm.toml: %s" % e)
-        return len(fails)
+    except Exception as e:                                  # noqa: BLE001
+        say("FAIL", "swarm.toml: %s" % e)
+        return 1
+    say("PASS", "swarm.toml parses: problem %r" % p.name)
     for table, keys in p.cfg.items():
-        if table in DEFAULTS:
-            extra = set(keys) - set(DEFAULTS[table])
-            if extra:
-                warn("[%s] has keys the harness does not use: %s" % (table, ", ".join(sorted(extra))))
-        elif table != "git":
-            warn("table [%s] is not used by the harness" % table)
-    branch = p.cfg.get("git", {}).get("branch", "main")
-    heads = subprocess.run(["git", "branch", "--list", branch], cwd=root, capture_output=True, text=True).stdout.strip()
-    (ok if heads else fail)("results branch %r %s" % (branch, "exists" if heads else "has no commit yet: commit the problem files"))
-    if subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True).stdout.strip():
-        warn("the checkout has uncommitted changes: commit them before `swarm up` (the merger only works on a clean main)")
-    for kind, needs in (("worker", WORKER_NEEDS), ("ideator", IDEATOR_NEEDS)):
+        unknown = set(keys) - set(DEFAULTS.get(table, keys))
+        if table not in DEFAULTS or unknown:
+            say("WARN", "swarm.toml has %s the harness does not use" % (
+                "a table [%s]" % table if table not in DEFAULTS else "keys in [%s]: %s" % (table, ", ".join(sorted(unknown)))))
+    branch = p.cfg["git"]["branch"]
+    has = git("branch", "--list", branch, cwd=root).stdout.strip()
+    say("PASS" if has else "FAIL", "results branch %r %s" % (branch, "exists" if has else "has no commit yet: commit the problem files"))
+    if git("status", "--porcelain", cwd=root).stdout.strip():
+        say("WARN", "uncommitted changes: commit them before `swarm up` (the merger only works on a clean main)")
+
+    for kind, needed in NEEDED.items():
         path = p.prompt_path(kind)
-        if not path or not path.exists():
-            fail("[prompts] %s: file %s is missing" % (kind, path))
+        if not path:
+            say("FAIL", "[prompts] %s: no such file" % kind)
             continue
         text = path.read_text()
-        missing = [k for k in needs if "{{%s}}" % k not in text]
-        (warn if missing else ok)("%s prompt %s%s" % (kind, path.relative_to(root),
-                                                       " lacks " + ", ".join("{{%s}}" % k for k in missing) if missing else ""))
-        left = set(re.findall(r"\{\{([A-Z_]+)\}\}", text)) - KNOWN
-        if left:
-            warn("%s prompt has placeholders the harness never fills: %s" % (kind, ", ".join(sorted(left))))
-    seed = p.cfg["ideas"].get("seed")
-    if seed:
+        missing = [k for k in needed if "{{%s}}" % k not in text]
+        unknown = set(re.findall(r"\{\{([A-Z_]+)\}\}", text)) - PLACEHOLDERS[kind] - PLACEHOLDERS["all"]
+        say("WARN" if missing else "PASS", "%s prompt %s%s" % (kind, path.relative_to(root),
+                                                               " lacks " + ", ".join(missing) if missing else ""))
+        if unknown:
+            say("WARN", "%s prompt has placeholders the harness never fills: %s" % (kind, ", ".join(sorted(unknown))))
+    if p.cfg["ideas"]["seed"]:
         try:
-            seeds = json.load(open(root / seed))
-            bad = [s for s in seeds if not all(s.get(k) for k in ("title", "why", "plan"))]
-            (fail if bad else ok)("seed ideas: %d%s" % (len(seeds), ", %d without title/why/plan" % len(bad) if bad else ""))
+            seeds = json.loads((root / p.cfg["ideas"]["seed"]).read_text())
+            bad = sum(not all(s.get(k) for k in ("title", "why", "plan")) for s in seeds)
+            say("FAIL" if bad else "PASS", "seed ideas: %d%s" % (len(seeds), ", %d without title/why/plan" % bad if bad else ""))
             if not seeds:
-                warn("no seed ideas: the first ideas will all come from the ideator")
+                say("WARN", "no seed ideas: the first ideas will all come from the ideator")
         except (OSError, ValueError) as e:
-            fail("seed ideas %s: %s" % (seed, e))
-    v = p.r("verdicts")
-    (ok if v else fail)("verdicts: %s" % ", ".join(v))
+            say("FAIL", "seed ideas: %s" % e)
+
+    verdicts = p.r("verdicts")
+    say("PASS" if verdicts else "FAIL", "verdicts: %s" % ", ".join(verdicts))
     for key in ("alert", "no_code"):
-        extra = set(p.r(key)) - set(v)
-        if extra:
-            fail("[result] %s lists verdicts that are not in verdicts: %s" % (key, ", ".join(sorted(extra))))
+        if set(p.r(key)) - set(verdicts):
+            say("FAIL", "[result] %s lists verdicts that are not in verdicts" % key)
     if p.r("card") not in p.r("allowed"):
-        fail("[result] allowed does not include the card path %s: the card would be thrown away" % p.r("card"))
-    for pat in p.r("needs"):
-        if pat not in p.r("allowed") and not any(_covers(a, pat) for a in p.r("allowed")):
-            warn("[result] needs %s but allowed does not obviously keep it" % pat)
+        say("FAIL", "[result] allowed does not include the card %s: it would be thrown away" % p.r("card"))
     if p.r("goal") not in ("max", "min"):
-        fail('[result] goal must be "max" or "min"')
+        say("FAIL", '[result] goal must be "max" or "min"')
+
     hooks = {k: v for k, v in p.cfg["commands"].items() if v}
-    if not hooks.get("check") and not hooks.get("score"):
-        warn("no check or score hook: nothing independent verifies what a worker claims")
+    if hooks.get("check") or hooks.get("score"):
+        say("PASS", "judge: %s" % ("score hook (optimisation)" if hooks.get("score") else "check hook (research)"))
     else:
-        ok("judge: %s" % ("score hook (optimisation)" if hooks.get("score") else "check hook (research)"))
-    for k in ("check", "score", "test", "record"):
-        if hooks.get(k):
-            for word in re.findall(r"[\w./-]+\.py", hooks[k]):
-                w = word.replace("{id}", "1")
-                if "{" not in word and "*" not in word and not (root / w).exists() and not w.startswith("attempts/"):
-                    fail("%s hook runs %s, which does not exist" % (k, word))
-    import fnmatch
-    tracked = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True, text=True).stdout.split()
-    hook_files = {w for c in hooks.values() for w in re.findall(r"[\w./-]+\.\w+", c) if "{" not in w and "*" not in w}
-    guarded = {"swarm.toml"} | {f for f in hook_files if (root / f).exists()}     # the judge, scorer, instance it reads
+        say("WARN", "no check or score hook: nothing independent verifies what a worker claims")
+    named = {w for c in hooks.values() for w in re.findall(r"[\w./-]+\.\w+", c) if "{" not in w and "*" not in w}
+    for w in sorted(named):
+        if w.endswith(".py") and not (root / w).exists():
+            say("FAIL", "a hook runs %s, which does not exist" % w)
+    guarded = {"swarm.toml"} | {w for w in named if (root / w).exists()}     # the judge and what it is given
+    tracked = git("ls-files", cwd=root).stdout.split()
     for g in p.r("allowed"):
-        pat = g.replace("{id}", "999999")       # an idea's own files only: patterns with {id} never reach others
+        pat = g.replace("{id}", "999999")                    # an idea's own files: never another idea's or the judge's
         hit = sorted(f for f in guarded if fnmatch.fnmatch(f, pat))
+        shared = sorted(f for f in tracked if fnmatch.fnmatch(f, pat)) if "{id}" not in g else []
         if hit:
-            fail("[result] allowed pattern %s lets a worker change %s (the judge, what it reads and the manifest must "
-                 "be out of their reach)" % (g, ", ".join(hit)))
-        elif "{id}" not in g:
-            shared = sorted(f for f in tracked if fnmatch.fnmatch(f, pat))
-            if shared:
-                warn("[result] allowed pattern %s is shared by every idea (%s): fine for an append-only log, "
-                     "but check no judge reads it" % (g, ", ".join(shared[:3])))
-    sc = p.command("selftest")
-    if sc and quick:
-        warn("selftest skipped (--quick)")
-    elif sc:
-        r = subprocess.run(sc, shell=True, cwd=root, capture_output=True, text=True)
-        (ok if r.returncode == 0 else fail)("selftest %s" % ("passes" if r.returncode == 0 else "fails: " + (r.stdout + r.stderr)[-200:]))
+            say("FAIL", "[result] allowed %s lets a worker change %s: the judge, what it reads and the manifest must "
+                        "be out of reach" % (g, ", ".join(hit)))
+        elif shared:
+            say("WARN", "[result] allowed %s is shared by every idea (%s): fine for an append-only log, but no judge "
+                        "should read it" % (g, ", ".join(shared[:3])))
+
+    if not hooks.get("selftest"):
+        say("WARN", "no selftest hook")
+    elif quick:
+        say("WARN", "selftest skipped (--quick)")
     else:
-        warn("no selftest hook")
-    print("\n%s" % ("ready: swarm up --setup %s" % ("evolve" if hooks.get("score") else "classic")
-                     if not fails else "%d problem(s) to fix" % len(fails)))
+        r = p.hook("selftest", root)
+        say("PASS" if r.returncode == 0 else "FAIL", "selftest " + ("passes" if r.returncode == 0 else "fails: " + (r.stdout + r.stderr)[-200:]))
+    print("\n" + ("%d problem(s) to fix" % len(fails) if fails else
+                  "ready: swarm up --setup %s" % ("evolve" if hooks.get("score") else "classic")))
     return len(fails)
-
-
-KNOWN = {"ID", "TITLE", "WHY", "PLAN", "CLUE", "WORKER", "HOURS", "SWARM", "CARD", "ALLOWED", "BEST", "GOAL", "PARENTS",
-         "N", "QUEUE", "SUGGESTIONS", "PROBLEM", "PROPOSED", "DONE", "KIND"}
-
-
-def _covers(glob, path):
-    import fnmatch
-    return fnmatch.fnmatch(path.replace("*", "x"), glob)

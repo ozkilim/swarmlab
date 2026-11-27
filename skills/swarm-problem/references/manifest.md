@@ -34,7 +34,7 @@ score = ""        # optimisation: print the score as the LAST line; no number = 
 test = ""         # after merging into main; non-zero = merge undone
 record = ""       # after a successful merge: update the problem's own logs (env SWARM_IDEA_FILE = queue entry)
 full_test = ""    # every 10th merge
-selftest = ""     # `swarm selftest` and `swarm doctor`
+selftest = ""     # run by `swarm doctor`
 
 [git]                               # optional
 name = "Your Name"                  # identity for the harness's commits

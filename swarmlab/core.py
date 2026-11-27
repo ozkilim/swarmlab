@@ -1,7 +1,11 @@
-"""Shared state: the idea queue, locks, stop and alert files, usage-limit pauses, CPU slots and the run log.
+"""Shared state: the idea queue, stop and alert files, usage-limit pauses, CPU slots and the run log.
 
 Everything lives in one directory (SWARM_HOME, default `<problem checkout>/.swarm`), so any number of processes
-on one machine can share it. Nothing here knows about any particular problem.
+on one machine can share it. Nothing here knows about any particular problem or setup.
+
+An idea is one JSON file, .swarm/ideas/NNNN.json: id, title, why, plan, clue, status, attempts, parents, and
+whatever the roles add (worker, verdict, score, commit, last_error ...). Status moves
+proposed -> open -> claimed -> done -> merged, or ends in failed, conflict, test-failed, parked or rejected.
 """
 import contextlib
 import fcntl
@@ -13,12 +17,6 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-STATUSES = ("proposed", "open", "claimed", "done", "merged", "failed", "conflict", "test-failed", "parked", "rejected")
-
-
-def env_int(name, default):
-    return int(os.environ.get(name, default))
-
 
 def now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -28,35 +26,23 @@ def log(msg):
     print("[%s] %s" % (now(), msg), flush=True)
 
 
-_HOME = None
-
-
 def set_home(path):
-    global _HOME
-    _HOME = Path(path).resolve()
-    os.environ["SWARM_HOME"] = str(_HOME)
+    os.environ["SWARM_HOME"] = str(Path(path).resolve())
 
 
 def home():
-    if _HOME is not None:
-        return _HOME
-    h = os.environ.get("SWARM_HOME") or os.environ.get("KRYPTOS_SWARM_HOME")
-    if not h:
+    if not os.environ.get("SWARM_HOME"):
         raise RuntimeError("SWARM_HOME is not set (run through `swarm`, or pass --problem)")
-    return Path(h)
+    return Path(os.environ["SWARM_HOME"])
 
 
 @contextlib.contextmanager
 def locked():
     """One process at a time may change the queue."""
-    h = home()
-    h.mkdir(parents=True, exist_ok=True)
-    with open(h / "lock", "w") as f:
+    home().mkdir(parents=True, exist_ok=True)
+    with open(home() / "lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        try:
-            yield
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
+        yield                                   # closing the file releases the lock
 
 
 # ------------------------------------------------------------------ the queue
@@ -65,13 +51,24 @@ def idea_path(i):
     return home() / "ideas" / ("%04d.json" % int(i))
 
 
+def _files():
+    return sorted((home() / "ideas").glob("*.json"))
+
+
+def _read(p):
+    return json.loads(p.read_text())
+
+
 def load_ideas():
-    d = home() / "ideas"
-    return [json.load(open(p)) for p in sorted(d.glob("*.json"))] if d.exists() else []
+    return [_read(p) for p in _files()]
 
 
 def get(i):
-    return json.load(open(idea_path(i)))
+    return _read(idea_path(i))
+
+
+def max_id():
+    return max((int(p.stem) for p in _files()), default=0)
 
 
 def save(idea):
@@ -86,50 +83,38 @@ def norm(title):
     return re.sub(r"[^a-z0-9]+", " ", title.lower()).strip()
 
 
-def next_id(ideas, problem=None):
-    used = [int(x["id"]) for x in ideas]
-    if problem is not None:
-        used.append(int(problem.cfg["ideas"].get("start_id", 1)) - 1)
-        for pat in problem.cfg["ideas"].get("id_globs", []):
-            for p in problem.root.glob(pat):
-                m = re.match(r"\d+", p.name)
-                if m:
-                    used.append(int(m.group()))
-    return max(used, default=0) + 1
-
-
 def propose(title, why, plan, clue="", by="human", problem=None, status=None, parents=None):
-    """Add an idea. Returns (id, None), or (None, reason) if it repeats a queued idea.
-    New ideas are 'open' unless the setup asks for review first (SWARM_PROPOSE_STATUS=proposed)."""
-    status = status or os.environ.get("SWARM_PROPOSE_STATUS", "open")
-    if parents is None and os.environ.get("SWARM_PARENTS"):       # set by the evolve setup for its child ideas
-        parents = [int(x) for x in os.environ["SWARM_PARENTS"].split(",") if x]
+    """Add an idea. Returns (id, None), or (None, reason) if it repeats a queued title.
+    A setup can set defaults for the ideas its agents propose through SWARM_PROPOSE, a JSON object such as
+    {"status": "proposed"} (the critic setup) or {"parents": [3, 5]} (the evolve setup)."""
+    defaults = json.loads(os.environ.get("SWARM_PROPOSE") or "{}")
     with locked():
         ideas = load_ideas()
         for x in ideas:
             if norm(x["title"]) == norm(title):
                 return None, "same title as idea %s" % x["id"]
-        i = next_id(ideas, problem)
+        used = [max_id()]
+        if problem is not None:
+            used.append(int(problem.cfg["ideas"]["start_id"]) - 1)
+            used += [int(m.group()) for pat in problem.cfg["ideas"]["id_globs"] for p in problem.root.glob(pat)
+                     for m in [re.match(r"\d+", p.name)] if m]
+        i = max(used) + 1
         save({"id": i, "title": title.strip(), "why": why.strip(), "plan": plan.strip(), "clue": (clue or "").strip(),
-              "status": status, "proposed_by": by, "proposed_at": now(), "attempts": 0, "parents": parents or []})
+              "status": status or defaults.get("status", "open"), "proposed_by": by, "proposed_at": now(),
+              "attempts": 0, "parents": parents or defaults.get("parents", [])})
         return i, None
 
 
 def claim(worker, status="open", pick=None):
-    """Give the lowest-numbered idea with this status to this worker (atomic). `pick` may narrow the choice."""
+    """Give the lowest-numbered idea with this status (and passing `pick`) to this worker."""
     with locked():
-        for x in load_ideas():
+        for p in _files():
+            x = _read(p)
             if x["status"] == status and (pick is None or pick(x)):
                 x.update(status="claimed", worker=worker, claimed_at=now(), attempts=x.get("attempts", 0) + 1)
                 save(x)
                 return x
     return None
-
-
-def scored(problem, statuses=("done", "merged")):
-    """Ideas with a judge's score, best first (the population for evolutionary setups)."""
-    xs = [x for x in load_ideas() if x["status"] in statuses and isinstance(x.get("score"), (int, float))]
-    return sorted(xs, key=lambda x: x["score"], reverse=problem.r("goal") != "min")
 
 
 def update(i, **fields):
@@ -138,6 +123,17 @@ def update(i, **fields):
         x.update(fields)
         save(x)
         return x
+
+
+def requeue(idea, error):
+    """Put a claimed idea back in the queue without using up one of its attempts."""
+    return update(idea["id"], status="open", attempts=max(0, idea.get("attempts", 1) - 1), last_error=error)
+
+
+def scored(problem, statuses=("done", "merged")):
+    """Ideas with a judge's score, best first: the population for evolutionary setups."""
+    xs = [x for x in load_ideas() if x["status"] in statuses and isinstance(x.get("score"), (int, float))]
+    return sorted(xs, key=lambda x: x["score"], reverse=problem.r("goal") != "min")
 
 
 def alert(msg):
@@ -174,10 +170,7 @@ def limit_wait(text, at=None):
     if not m:
         return "limit", 1800
     hour, minute, ampm, zone = int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").lower(), m.group(4)
-    if ampm == "pm" and hour < 12:
-        hour += 12
-    if ampm == "am" and hour == 12:
-        hour = 0
+    hour = hour % 12 + (12 if ampm == "pm" else 0) if ampm else hour
     try:
         from zoneinfo import ZoneInfo
         tz = ZoneInfo(zone) if zone else timezone.utc
@@ -200,7 +193,7 @@ def paused_for():
 
 def pause(kind, secs):
     """Hold every role until the limit resets (keeps the later time if one is already set)."""
-    until = max(time.time() + secs, time.time() + paused_for())
+    until = time.time() + max(secs, paused_for())
     with locked():
         (home() / "limit_until").write_text("%d %s\n" % (until, kind))
     log("usage %s: no new sessions until %s" % (kind, datetime.fromtimestamp(until, timezone.utc).strftime("%Y-%m-%dT%H:%MZ")))
@@ -211,10 +204,9 @@ def pause(kind, secs):
 def wait_if_paused():
     """Sleep in short steps while a usage pause is on. Returns True if it slept."""
     left = paused_for()
-    if not left:
-        return False
-    time.sleep(min(left, 300))
-    return True
+    if left:
+        time.sleep(min(left, 300))
+    return bool(left)
 
 
 # ------------------------------------------------------------------ CPU slots
@@ -223,41 +215,30 @@ def run_in_slot(cmd):
     """Run cmd while holding one of SWARM_SLOTS locks, so heavy searches do not pile up on the cores."""
     d = home() / "slots"
     d.mkdir(parents=True, exist_ok=True)
-    n = env_int("SWARM_SLOTS", 1)
     while True:
-        for k in range(n):
-            f = open(d / ("%d.lock" % k), "w")
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                f.close()
-                continue
-            try:
+        for k in range(int(os.environ.get("SWARM_SLOTS", 1))):
+            with open(d / ("%d.lock" % k), "w") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    continue
                 return subprocess.call(cmd)
-            finally:
-                fcntl.flock(f, fcntl.LOCK_UN)
-                f.close()
         time.sleep(5)
 
 
 # ------------------------------------------------------------------ the run log (for comparing setups)
 
 def record_run(**fields):
-    """One line per agent session: which setup and role, how long, how it ended. `swarm report` reads it."""
-    fields = dict({"t": now(), "setup": os.environ.get("SWARM_SETUP", "?"), "agent": os.environ.get("SWARM_AGENT_NAME", "")},
-                  **fields)
+    """One line per agent session (or event): which setup and role, how long, how it ended. `swarm report` reads it."""
+    fields = dict(t=now(), setup=os.environ.get("SWARM_SETUP", "?"), agent=os.environ.get("SWARM_AGENT_NAME", ""), **fields)
     with open(home() / "runs.jsonl", "a") as f:
         f.write(json.dumps(fields, ensure_ascii=False) + "\n")
 
 
 def load_runs():
     p = home() / "runs.jsonl"
-    if not p.exists():
-        return []
-    out = []
-    for line in p.read_text().splitlines():
-        try:
-            out.append(json.loads(line))
-        except ValueError:
-            pass
-    return out
+    rows = []
+    for line in (p.read_text().splitlines() if p.exists() else []):
+        with contextlib.suppress(ValueError):
+            rows.append(json.loads(line))
+    return rows

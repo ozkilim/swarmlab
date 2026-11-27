@@ -1,4 +1,4 @@
-"""After an idea is merged: add one line to results/BOARD.md (the toy problem's own log)."""
+"""After an idea is merged: add one line to results/BOARD.md."""
 import json
 import sys
 from pathlib import Path
