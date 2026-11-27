@@ -1,0 +1,4 @@
+[
+ {"title": "Atbash", "why": "The simplest fixed substitution.", "plan": "Apply A<->Z, B<->Y ... and check with the judge."},
+ {"title": "Caesar shifts on the text read backwards", "why": "Writing backwards and shifting are two common hand tricks.", "plan": "Reverse the text, try all 26 shifts, check each with the judge."}
+]

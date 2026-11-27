@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swarmlab"
+version = "0.1.0"
+description = "Run many headless agent sessions on one problem repository, with pluggable swarm setups"
+requires-python = ">=3.9"
+readme = "README.md"
+license = {text = "MIT"}
+
+[project.scripts]
+swarm = "swarmlab.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["swarmlab*"]
+
+[tool.setuptools.package-data]
+swarmlab = ["prompts/*.md"]

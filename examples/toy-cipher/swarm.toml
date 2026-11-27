@@ -1,0 +1,31 @@
+# The handshake between this problem and the swarmlab harness.
+[problem]
+name = "toy-cipher"
+description = "A 43-letter ciphertext made by a simple hand method. Find the plaintext."
+
+[prompts]
+worker = "swarm/worker.md"
+ideator = "swarm/ideator.md"
+
+[ideas]
+seed = "swarm/seed_ideas.json"
+id_globs = ["attempts/[0-9]*_*.py"]
+
+[result]
+card = "results/{id}.json"
+required = ["id", "title", "verdict", "summary"]
+verdicts = ["solved", "dead", "untestable", "duplicate"]
+alert = ["solved"]
+no_code = ["untestable", "duplicate"]
+needs = ["attempts/{id}_*.py"]
+allowed = ["attempts/{id}_*.py", "results/{id}.json", "results/{id}.md"]
+
+[commands]
+check = "{python} judge.py {card}"
+test = "for f in attempts/{id}_*.py; do [ -f \"$f\" ] || continue; PYTHONPATH=. {python} \"$f\" > /dev/null || exit 1; done"
+record = "{python} record.py {id}"
+selftest = "{python} judge.py THEKEY > /dev/null; test $? -eq 1"
+
+[git]
+name = "swarm"
+email = "swarm@localhost"
