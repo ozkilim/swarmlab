@@ -60,6 +60,8 @@ def doctor(root, quick=False):
     say("PASS", "swarm.toml parses: problem %r" % p.name)
     for table, keys in p.cfg.items():
         unknown = set(keys) - set(DEFAULTS.get(table, keys))
+        if table.split(".")[0] == "ideators":
+            continue
         if table not in DEFAULTS or unknown:
             say("WARN", "swarm.toml has %s the harness does not use" % (
                 "a table [%s]" % table if table not in DEFAULTS else "keys in [%s]: %s" % (table, ", ".join(sorted(unknown)))))
@@ -81,6 +83,9 @@ def doctor(root, quick=False):
                                                                " lacks " + ", ".join(missing) if missing else ""))
         if unknown:
             say("WARN", "%s prompt has placeholders the harness never fills: %s" % (kind, ", ".join(sorted(unknown))))
+    for n, c in p.ideators().items():
+        path = p.prompt_path("ideator." + n)
+        say("PASS" if path else "FAIL", "panel ideator %s: prompt %s%s" % (n, c.get("prompt"), "" if path else " does not exist"))
     if p.cfg["ideas"]["seed"]:
         try:
             seeds = json.loads((root / p.cfg["ideas"]["seed"]).read_text())

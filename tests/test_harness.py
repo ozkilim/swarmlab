@@ -110,6 +110,25 @@ def test_critic_setup_gates_new_ideas():
     assert [core.get(i)["status"] for i in added] == ["open", "rejected"]
 
 
+def test_panel_of_ideators_from_the_manifest():
+    p, _ = example()
+    for n in ("artist", "analyst"):
+        (p.root / "swarm" / (n + ".md")).write_text("You are the idea generator called %s. Add up to {{N}} ideas.\n{{QUEUE}}\n" % n)
+    with open(p.root / "swarm.toml", "a") as f:
+        f.write('\n[ideators.artist]\nprompt = "swarm/artist.md"\nbatch = 1\n\n[ideators.analyst]\nprompt = "swarm/analyst.md"\nagent = ""\n')
+    commit_all(p.root)
+    p = find_problem(str(p.root))
+    assert list(p.ideators()) == ["artist", "analyst"] and p.prompt_path("ideator.artist").name == "artist.md"
+    flat = parse_subset((p.root / "swarm.toml").read_text())
+    assert flat["ideators.artist"] == {"prompt": "swarm/artist.md", "batch": 1}
+    mod = setups.load("panel")
+    assert ("panel", "panel") in mod.processes({"workers": 1}) and ("critic", "critic") not in mod.processes({"critic": "0"})
+    added = roles.panel_round(roles.Lab(p, "panel", {"backoff": 0, "idle_sleep": 0}), status="proposed")
+    assert [core.get(i)["proposed_by"] for i in added] == ["artist", "analyst", "analyst"]     # batch 1, then the fake's 2
+    assert all(core.get(i)["status"] == "proposed" for i in added)
+    assert scaffold.doctor(p.root, quick=True) == 0
+
+
 def test_solo_setup_invents_then_tests():
     p, lab = example()
     for x in core.load_ideas():

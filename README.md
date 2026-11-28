@@ -38,6 +38,7 @@ swarm down              # finish current sessions, then stop   (--now: kill)
 |---|---|
 | `classic` | N workers on a shared queue, 1 ideator that tops the queue up when it runs low, 1 merger |
 | `critic` | classic, but new ideas arrive as *proposed* and a critic agent accepts or rejects each one first |
+| `panel` | classic, but with the problem's own **panel of ideators** instead of one, and a critic. The problem lists them in `swarm.toml` (`[ideators.NAME]` with `prompt`, optional `agent` and `batch`); whenever the queue runs low each adds its batch in turn, so the queue is a fixed mix of differently briefed minds. Each idea records who proposed it and `swarm report` compares them. `--set critic=0` drops the critic |
 | `solo` | N independent agents: each invents one idea, then tests it itself; no shared ideator |
 | `evolve` | evolutionary search (FunSearch / AlphaEvolve style): parents picked from the best scored ideas by tournament, an agent proposes a child (mutation, or crossover of two), the child is tested and scored. Options `population`, `tournament`, `crossover`, `fresh` |
 

@@ -10,6 +10,11 @@ Everything the harness knows about a problem comes from this file. Every table a
     worker = "swarm/worker.md"     # the problem gives no prompt for uses swarmlab/prompts/<kind>.md if there is one
     ideator = "swarm/ideator.md"   # (critic and mutate have defaults there; worker and ideator must be given)
 
+    [ideators.NAME]                # optional, any number of them: a panel of idea generators, each with its own
+    prompt = "swarm/NAME.md"       # brief (filled like the ideator prompt; its sessions are of kind "ideator.NAME"),
+    agent = ""                     # its own agent (a preset or command; default: the swarm's) and
+    batch = 3                      # the number of ideas it adds per round. The `panel` setup runs them in turn.
+
     [ideas]
     seed = ""                      # JSON list of {"title", "why", "plan"} loaded into an empty queue
     start_id = 1
@@ -137,9 +142,16 @@ class Problem:
     def patterns(self, key, i):
         return [p.replace("{id}", str(i)) for p in self.r(key)]
 
+    def ideators(self):
+        """The problem's panel of idea generators: {name: {"prompt", "agent", "batch"}} from [ideators.NAME]."""
+        flat = {k.split(".", 1)[1]: v for k, v in self.cfg.items() if k.startswith("ideators.")}   # the fallback parser
+        return {n: v for n, v in dict(self.cfg.get("ideators") or {}, **flat).items() if isinstance(v, dict)}
+
     def prompt_path(self, kind):
         """The problem's prompt for this kind of session, else the harness's default, else None."""
         own = self.cfg["prompts"].get(kind)
+        if kind.startswith("ideator."):
+            own = self.ideators().get(kind[8:], {}).get("prompt")
         for p in ([self.root / own] if own else []) + [PROMPTS / ("%s.md" % kind)]:
             if p.exists():
                 return p

@@ -12,7 +12,7 @@ import importlib
 import importlib.util
 from pathlib import Path
 
-BUILTIN = ("classic", "critic", "solo", "evolve")
+BUILTIN = ("classic", "critic", "panel", "solo", "evolve")
 
 
 def numbered(opts, prefix, role):

@@ -144,6 +144,18 @@ def cmd_report(p, a):
                      len(res), sum(r["outcome"] == "no-card" for r in rs), "%.2f" % (mtok / len(res)) if res else "-",
                      "-" if best is None else "%g" % best, ", ".join("%d %s" % (n, k) for k, n in sorted(verdicts.items())))
               + ("   FIRST %s at %s" % (hits[0]["outcome"], hits[0]["t"]) if hits else ""))
+    who = {}
+    for x in core.load_ideas():
+        who.setdefault(x.get("proposed_by") or "?", []).append(x)
+    if len(who) > 1:                                   # which source of ideas gets furthest
+        print("\n%-14s %6s %9s %7s  %s" % ("proposed by", "ideas", "rejected", "tested", "verdicts"))
+        for by_, xs in sorted(who.items()):
+            verdicts = {}
+            for x in xs:
+                if x.get("verdict"):
+                    verdicts[x["verdict"]] = verdicts.get(x["verdict"], 0) + 1
+            print("%-14s %6d %9d %7d  %s" % (by_, len(xs), sum(x["status"] == "rejected" for x in xs),
+                                             sum(verdicts.values()), ", ".join("%d %s" % (n, k) for k, n in sorted(verdicts.items()))))
     limits = sum(r["outcome"].startswith("usage-") for r in runs)
     if limits:
         print("\n%d sessions ended on a usage limit (not counted against any idea)" % limits)

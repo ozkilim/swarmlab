@@ -61,6 +61,8 @@ def session(lab, name, kind, fields, env=None, hours=1, idea=None, keep=False):
     d = core.home() / "logs"
     d.mkdir(parents=True, exist_ok=True)
     agent = lab.opts.get(kind + "_agent")                # e.g. --set worker_agent=haiku --set ideator_agent=opus
+    if kind.startswith("ideator."):                      # a panel member: its own agent from swarm.toml, if it has one
+        agent = agent or p.ideators().get(kind[8:], {}).get("agent") or lab.opts.get("ideator_agent")
     code, secs, output = run_agent(prompt, wt, d / ("%s.log" % name), env, hours * 3600, agent)
     text, spent = cost(output)
     if not keep:
@@ -187,13 +189,25 @@ def propose_session(lab, name, kind, fields, propose=None):
     return added
 
 
-def ideate_once(lab, name, n, status=None):
-    """One ideator session that adds up to n ideas (as `status`, default open). Returns the ids it added."""
+def ideate_once(lab, name, n, status=None, kind="ideator"):
+    """One ideator session that adds up to n ideas (as `status`, default open). Returns the ids it added.
+    `kind` picks the prompt: "ideator", or "ideator.NAME" for a member of the problem's panel."""
     sug = core.home() / "suggestions.jsonl"
-    return propose_session(lab, name, "ideator", dict(
+    return propose_session(lab, name, kind, dict(
         N=n, QUEUE=queue_text(core.load_ideas()),
         SUGGESTIONS="\n".join(sug.read_text().splitlines()[-50:]) if sug.exists() else "(none)"),
         {"status": status} if status else None)
+
+
+def panel_round(lab, status=None):
+    """One session of every ideator in the problem's panel ([ideators.NAME]), one after another, each in its own
+    worktree and under its own name (so every idea records who proposed it). Returns the ids added."""
+    added = []
+    for n, c in lab.problem.ideators().items():
+        if core.stopping() or core.paused_for():
+            break
+        added += ideate_once(lab, n, int(c.get("batch", lab.opt("batch", 3))), status, "ideator." + n)
+    return added
 
 
 def mutate_once(lab, name, parents):
@@ -311,6 +325,21 @@ def ideator(lab, name, status=None):
             return False
         if not ideate_once(lab, name, lab.opt("batch", 10), status) and not core.paused_for():
             time.sleep(1800)                        # a session that adds nothing: wait longer before the next
+        return True
+    loop(lab, name, step)
+
+
+def panel(lab, name, status=None):
+    """The problem's panel of ideators: a full round whenever the queue runs low, so each round has the same share
+    from every member. A problem without a panel gets the plain ideator."""
+    if not lab.problem.ideators():
+        return ideator(lab, name, status)
+
+    def step():
+        if sum(x["status"] in ("open", "proposed") for x in core.load_ideas()) >= lab.opt("low_water", 6):
+            return False
+        if not panel_round(lab, status) and not core.paused_for():
+            time.sleep(1800)
         return True
     loop(lab, name, step)
 
