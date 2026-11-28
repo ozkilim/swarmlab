@@ -16,7 +16,7 @@ import sys
 import time
 
 from . import core
-from .agents import pythonpath, run_agent
+from .agents import cost, pythonpath, run_agent
 from .core import log
 from .gitops import clean, commit_files, git, worktree
 
@@ -35,8 +35,18 @@ class Lab:
 
 
 class Session:
-    def __init__(self, wt, code, secs, text, limited):
+    def __init__(self, wt, code, secs, text, limited, spent):
         self.wt, self.code, self.secs, self.text, self.limited = wt, code, secs, text, limited
+        self.log = dict(secs=round(secs), **spent)       # what the run log records about this session
+
+
+# Appended to every prompt: a session pays for its whole context again on every turn, so what it reads and
+# prints is what it costs.
+THRIFT = """
+
+Cost: every turn of this session re-reads everything so far, so keep the context small. Read only the files and
+line ranges you need, and never the same file twice. Cut long command output (`| tail -20`, `| head`, grep).
+Batch shell steps into one command. Stop as soon as your task is done: no summaries, no extra checks."""
 
 
 def session(lab, name, kind, fields, env=None, hours=1, idea=None, keep=False):
@@ -46,18 +56,20 @@ def session(lab, name, kind, fields, env=None, hours=1, idea=None, keep=False):
     p = lab.problem
     wt = worktree(lab.root, name, lab.branch)
     prompt = p.fill(kind, PROBLEM=p.name, SWARM="%s -m swarmlab" % sys.executable, GOAL=p.r("goal"),
-                    BEST=best_text(lab), **fields)
+                    BEST=best_text(lab), **fields) + THRIFT
     env = dict(env or {}, SWARM_WORKER=name, SWARM_PROBLEM=str(lab.root), SWARM_SETUP=lab.setup, PYTHONPATH=pythonpath())
     d = core.home() / "logs"
     d.mkdir(parents=True, exist_ok=True)
-    code, secs, text = run_agent(prompt, wt, d / ("%s.log" % name), env, hours * 3600)
+    agent = lab.opts.get(kind + "_agent")                # e.g. --set worker_agent=haiku --set ideator_agent=opus
+    code, secs, output = run_agent(prompt, wt, d / ("%s.log" % name), env, hours * 3600, agent)
+    text, spent = cost(output)
     if not keep:
         clean(wt)
     usage, wait = core.limit_wait(text)
     if usage:
-        core.record_run(role=kind, name=name, idea=idea, secs=round(secs), outcome="usage-" + usage)
+        core.record_run(role=kind, name=name, idea=idea, outcome="usage-" + usage, secs=round(secs), **spent)
         core.pause(usage, wait)
-    return Session(wt, code, secs, text, usage)
+    return Session(wt, code, secs, text, usage, spent)
 
 
 def best_text(lab, k=5):
@@ -147,7 +159,7 @@ def work_once(lab, name, idea):
         if card["verdict"] in p.r("alert"):
             core.alert("idea %d reports %s (%s): see %s on branch swarm/%s" % (
                 i, card["verdict"].upper(), card["title"], p.card_path(i), name))
-        core.record_run(role="worker", name=name, idea=i, secs=round(s.secs), outcome=card["verdict"], score=score)
+        core.record_run(role="worker", name=name, idea=i, outcome=card["verdict"], score=score, **s.log)
         log("%s finished idea %d: %s%s" % (name, i, card["verdict"], "" if score is None else ", score %g" % score))
         return card["verdict"]
     clean(s.wt)
@@ -156,7 +168,7 @@ def work_once(lab, name, idea):
         return "usage"
     retry = idea["attempts"] < lab.opt("max_attempts", 2)
     core.update(i, status="open" if retry else "failed", last_error="%s (agent exit %s after %d s)" % (why, s.code, s.secs))
-    core.record_run(role="worker", name=name, idea=i, secs=round(s.secs), outcome="no-card")
+    core.record_run(role="worker", name=name, idea=i, outcome="no-card", **s.log)
     log("%s: idea %d not completed: %s%s" % (name, i, why, "; re-queued" if retry else "; marked failed"))
     if s.secs < 120:                                # the agent died at once: wait before trying again
         time.sleep(lab.opt("backoff", 300))
@@ -169,7 +181,7 @@ def propose_session(lab, name, kind, fields, propose=None):
     s = session(lab, name, kind, fields, {"SWARM_PROPOSE": json.dumps(propose or {})}, hours=2)
     added = list(range(before + 1, core.max_id() + 1))
     if not s.limited:
-        core.record_run(role=kind, name=name, secs=round(s.secs), outcome="added %d" % len(added), ideas=added,
+        core.record_run(role=kind, name=name, outcome="added %d" % len(added), ideas=added, **s.log,
                         **({"parents": propose["parents"]} if propose and "parents" in propose else {}))
     log("%s added %d ideas (agent exit %s, %d s)" % (name, len(added), s.code, s.secs))
     return added
@@ -210,7 +222,7 @@ def review_once(lab, name):
         if status == "proposed":
             core.update(x["id"], status="open", review="not reviewed (critic left it undecided)")
     accepted = len(todo) - rejected
-    core.record_run(role="critic", name=name, secs=round(s.secs), outcome="accepted %d rejected %d" % (accepted, rejected))
+    core.record_run(role="critic", name=name, outcome="accepted %d rejected %d" % (accepted, rejected), **s.log)
     log("%s reviewed %d ideas: %d accepted, %d rejected" % (name, len(todo), accepted, rejected))
     return accepted, rejected
 

@@ -120,7 +120,7 @@ def cmd_status(p, a):
 
 
 def cmd_report(p, a):
-    """Compare setups by what they produced per agent-hour, from the run log."""
+    """Compare setups by what they produced per agent-hour and per million tokens, from the run log."""
     runs = [r for r in core.load_runs() if "role" in r]
     if not runs:
         print("no agent sessions logged yet")
@@ -128,10 +128,11 @@ def cmd_report(p, a):
     by = {}
     for r in runs:
         by.setdefault(r.get("setup", "?"), []).append(r)
-    row = "%-10s %8s %8s %8s %8s %8s %9s %10s  %s"
-    print(row % ("setup", "sessions", "agent-h", "ideas+", "results", "no-card", "h/result", "best", "verdicts"))
+    row = "%-10s %8s %8s %8s %8s %8s %8s %9s %10s  %s"
+    print(row % ("setup", "sessions", "agent-h", "Mtok", "ideas+", "results", "no-card", "Mtok/res", "best", "verdicts"))
     for s, rs in sorted(by.items()):
         hours = sum(r.get("secs", 0) for r in rs) / 3600
+        mtok = sum(r.get("tokens_in", 0) + r.get("tokens_out", 0) for r in rs) / 1e6
         res = [r for r in rs if r["role"] == "worker" and r["outcome"] in p.r("verdicts")]
         verdicts = {}
         for r in res:
@@ -139,8 +140,8 @@ def cmd_report(p, a):
         scores = [r["score"] for r in res if isinstance(r.get("score"), (int, float))]
         best = (min if p.r("goal") == "min" else max)(scores) if scores else None
         hits = [r for r in res if r["outcome"] in p.r("alert")]
-        print(row % (s, len(rs), "%.1f" % hours, sum(len(r.get("ideas") or []) for r in rs),
-                     len(res), sum(r["outcome"] == "no-card" for r in rs), "%.2f" % (hours / len(res)) if res else "-",
+        print(row % (s, len(rs), "%.1f" % hours, "%.1f" % mtok, sum(len(r.get("ideas") or []) for r in rs),
+                     len(res), sum(r["outcome"] == "no-card" for r in rs), "%.2f" % (mtok / len(res)) if res else "-",
                      "-" if best is None else "%g" % best, ", ".join("%d %s" % (n, k) for k, n in sorted(verdicts.items())))
               + ("   FIRST %s at %s" % (hits[0]["outcome"], hits[0]["t"]) if hits else ""))
     limits = sum(r["outcome"].startswith("usage-") for r in runs)

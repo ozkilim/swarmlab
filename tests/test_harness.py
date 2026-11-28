@@ -4,6 +4,7 @@ Run: python3 tests/test_harness.py   (or pytest)
 """
 import contextlib
 import io
+import json
 import os
 import random
 import shutil
@@ -152,6 +153,18 @@ def test_cli_setup_files_and_hook_braces():
     assert r.returncode == 1 and "same title" in r.stdout
     p.cfg["commands"]["test"] = "echo ${HOME} {id} | awk '{print $2}'"
     assert p.command("test", 7) == "echo ${HOME} 7 | awk '{print $2}'"
+
+
+def test_session_cost_from_stream_json():
+    from swarmlab.agents import PRESETS, cost
+    assert "--safe-mode" in PRESETS["haiku"] and "--tools" in PRESETS["haiku"]
+    line = json.dumps({"type": "result", "result": "done; You've hit your 5-hour limit", "num_turns": 3, "total_cost_usd": 0.0123,
+                       "usage": {"input_tokens": 2, "cache_read_input_tokens": 5000, "cache_creation_input_tokens": 300,
+                                 "output_tokens": 40}})
+    text, spent = cost('{"type": "assistant"}\nsome error\n' + line)
+    assert spent == {"tokens_in": 5302, "tokens_out": 40, "usd": 0.0123, "turns": 3}
+    assert text == "some error\ndone; You've hit your 5-hour limit" and core.limit_wait(text)[0] == "limit"
+    assert cost("plain text from another backend") == ("plain text from another backend", {})
 
 
 def test_new_and_doctor():

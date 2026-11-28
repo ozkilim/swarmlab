@@ -10,7 +10,7 @@ swarm --problem ~/my-problem doctor           # is it wired up correctly?
 cd my-problem-repo
 swarm up --setup classic --workers 3 --agent fable --slots 2
 swarm status            # queue, who has what, alerts
-swarm report            # each setup's sessions, agent-hours, results and hours per result
+swarm report            # each setup's sessions, agent-hours, tokens, results and tokens per result
 swarm down              # finish current sessions, then stop   (--now: kill)
 ```
 
@@ -63,9 +63,26 @@ before it is queued), cheap-model workers with an expensive-model critic. Option
   without using an attempt, and every role waits until the reset time the message names.
 * **A stop really stops.** `swarm down --now` kills the running agent sessions too and puts their ideas back.
 * **CPU slots**: `{{SWARM}} slot -- CMD` runs at most `--slots K` heavy jobs at once.
-* **A run log** (`.swarm/runs.jsonl`): one line per agent session with setup, role, seconds and outcome. That is what
-  `swarm report` compares, so two setups can be judged on the same problem by results per agent-hour and time to
-  the first alert-level result.
+* **A run log** (`.swarm/runs.jsonl`): one line per agent session with setup, role, seconds, outcome, and the
+  session's tokens, turns and cost. That is what `swarm report` compares, so two setups can be judged on the same
+  problem by results per million tokens and time to the first alert-level result.
+
+## What a swarm costs, and how it is kept down
+
+A session's cost is roughly turns x context: every turn re-sends everything so far. So the harness:
+
+* **Runs Claude Code lean** (the presets in [agents.py](swarmlab/agents.py)): `--safe-mode` drops your CLAUDE.md,
+  plugins, hooks, skills and MCP servers, and `--tools` loads only Bash/Read/Edit/Write/Grep/Glob. The fixed
+  context per turn fell from 44.6k to 7.7k tokens on a machine with many plugins. A problem's README and prompts
+  are all the context an agent needs.
+* **Tells every agent what costs**: a short note appended to every prompt (read only what you need, cut long
+  output, batch commands, stop when done).
+* **Lets each role use a different model**: `--set worker_agent=haiku --set ideator_agent=opus` (any role kind:
+  worker, ideator, critic, mutate).
+* **Measures it**: tokens and cost per session in the run log, tokens per result in `swarm report`.
+
+Problems help most by keeping heavy computation out of sessions: the worker writes code, tries it briefly and
+stops, and the problem's `score` hook runs the real thing without an agent watching.
 
 ## Trying setups against each other
 
@@ -76,7 +93,7 @@ Two examples to race setups on, each copied into a fresh git repository per setu
 * `examples/knapsack` (optimisation): a 60-item 0/1 knapsack, NP-hard in general, with a known optimum kept out of
   the repository. Compare the best score each setup reaches per agent-hour.
 
-`swarm report` prints, per setup, sessions, agent-hours, ideas added, results, hours per result, the best score and
+`swarm report` prints, per setup, sessions, agent-hours, million tokens, ideas added, results, tokens per result, the best score and
 when the first alert-level result appeared.
 
 ## Adding a new problem
