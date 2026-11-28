@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
 
-from swarmlab import core, roles, scaffold, setups  # noqa: E402
+from swarmlab import agents, core, roles, scaffold, setups  # noqa: E402
 from swarmlab.cli import cmd_init, find_problem  # noqa: E402
 from swarmlab.gitops import git  # noqa: E402
 from swarmlab.manifest import parse_subset  # noqa: E402
@@ -127,6 +127,49 @@ def test_panel_of_ideators_from_the_manifest():
     assert [core.get(i)["proposed_by"] for i in added] == ["artist", "analyst", "analyst"]     # batch 1, then the fake's 2
     assert all(core.get(i)["status"] == "proposed" for i in added)
     assert scaffold.doctor(p.root, quick=True) == 0
+
+
+def test_llm_backend_reads_and_proposes_through_tools(tmp_path=None):
+    """swarmlab.llm against a fake Ollama: it reads a file, proposes an idea with the swarm tool and is refused a third command."""
+    import http.server
+    import threading
+    from swarmlab import llm
+    p, _ = example()
+    replies = [[("read_file", {"path": "swarm.toml", "lines": 3})],
+               [("swarm", {"args": ["propose", "--title", "From a local model", "--why", "w", "--plan", "p"]}),
+                ("swarm", {"args": ["down", "--now"]}), ("read_file", {"path": "../../etc/passwd"})], []]
+    seen = []
+
+    class Fake(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            calls = replies[len(seen) - 1]
+            msg = {"role": "assistant", "content": "" if calls else "finished",
+                   "tool_calls": [{"function": {"name": n, "arguments": a}} for n, a in calls]}
+            out = json.dumps({"message": msg, "prompt_eval_count": 10, "eval_count": 2}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    env = dict(os.environ, SWARM_PROBLEM=str(p.root), SWARM_HOME=str(core.home()), SWARM_WORKER="localmodel",
+               PYTHONPATH=agents.pythonpath())
+    before = core.max_id()
+    r = subprocess.run([sys.executable, "-m", "swarmlab.llm", "--url", "http://127.0.0.1:%d" % srv.server_port, "--model", "m"],
+                       cwd=str(p.root), input="Add one idea.", capture_output=True, text=True, env=env)
+    srv.shutdown()
+    assert r.returncode == 0, r.stdout + r.stderr
+    text, spent = agents.cost(r.stdout)
+    assert spent["turns"] == 3 and spent["tokens_in"] == 30 and spent["usd"] == 0
+    assert core.max_id() == before + 1 and core.get(before + 1)["proposed_by"] == "localmodel"
+    results = [m["content"] for m in seen[-1]["messages"] if m["role"] == "tool"]
+    assert results[0].startswith("swarm.toml, lines 1-3") and "refused" in results[2] and "outside the checkout" in results[3]
+    assert seen[0]["options"]["num_ctx"] == 32768 and agents.resolve("local")[1][-2:] == ["-m", "swarmlab.llm"]
 
 
 def test_solo_setup_invents_then_tests():

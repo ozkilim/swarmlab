@@ -13,6 +13,7 @@ import os
 import shlex
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -27,6 +28,9 @@ PRESETS = {
     "opus": "claude -p --model claude-opus-5-5 " + LEAN,
     "sonnet": "claude -p --model sonnet " + LEAN,
     "haiku": "claude -p --model haiku " + LEAN,
+    # any chat model with tool calling (Ollama, or an OpenAI-compatible endpoint): see swarmlab/llm.py. Read-only
+    # sessions (ideators, critic). The model and URL come from $SWARM_LLM_MODEL and $SWARM_LLM_URL.
+    "local": "%s -m swarmlab.llm" % shlex.quote(sys.executable),
 }
 PKG_PARENT = str(Path(__file__).resolve().parent.parent)
 
