@@ -184,6 +184,8 @@ def main(argv=None):
             if text.strip():
                 print(text.strip(), flush=True)
             if not calls:
+                if not text.strip():                    # an empty turn: it spent its words thinking. Give it room.
+                    o.max_tokens = max(o.max_tokens, 16000)
                 if not decided and nudges < 3:          # it stopped (or ran out of words) with nothing recorded
                     nudges += 1
                     messages.append({"role": "user", "content": "Nothing is recorded yet: text is not recorded, only calls of the "
