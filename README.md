@@ -79,11 +79,33 @@ A session's cost is roughly turns x context: every turn re-sends everything so f
 * **Tells every agent what costs**: a short note appended to every prompt (read only what you need, cut long
   output, batch commands, stop when done).
 * **Lets each role use a different model**: `--set worker_agent=haiku --set ideator_agent=opus` (any role kind:
-  worker, ideator, critic, mutate).
+  worker, ideator, critic, mutate), including a local model (`local`, see below).
 * **Measures it**: tokens and cost per session in the run log, tokens per result in `swarm report`.
 
 Problems help most by keeping heavy computation out of sessions: the worker writes code, tries it briefly and
 stops, and the problem's `score` hook runs the real thing without an agent watching.
+
+## Local models: what works and what does not (November 2026)
+
+`--agent local` (or `--set ideator_agent=local`, `--set critic_agent=local`) runs a role on any tool-calling chat
+model through [swarmlab/llm.py](swarmlab/llm.py): an Ollama server or any OpenAI-compatible endpoint, set with
+`SWARM_LLM_URL`, `SWARM_LLM_MODEL` and `SWARM_LLM_CTX`. The model gets four tools (read a file, list files, search,
+and the swarm's `propose` / `review`), no shell and no write access, so it covers ideators and the critic only.
+Workers need a full coding agent; any command that reads the prompt on stdin will do (`--agent ./my_worker.sh`).
+
+One full test, on the Kryptos K4 problem, with every role on a 30B-class open model (Inkling 2 Mini, 64k context,
+one 46 GB GPU, three parallel slots; workers through OpenCode). It cost nothing to run and **it was not strong
+enough to be useful**:
+
+| Role | Result |
+|---|---|
+| Ideators | Ran reliably (3 ideas in 8 to 60 minutes), but the ideas were the obvious ones the queue had already ruled out |
+| Critic | Ran reliably. Against the Claude critic on 8 ideas: agreed on 6, caught all 4 repeats, wrongly rejected 2 of the 4 good ones. In the full run it rejected every idea it saw |
+| Workers | **Failed.** Two workers, 110 minutes, about 25 commands each, all of them reads; no attack and no result card. One lost its own idea when the coding agent compacted the 64k context. Continuing the session with "write it now" did not help |
+
+So for now: a swarm on this class of local model does not finish ideas. If you try again, the worker is the part to
+fix first (a stronger model, or a worker loop that pins the task and trims old reads itself), and the critic is too
+strict to be the only gate.
 
 ## Trying setups against each other
 
