@@ -163,7 +163,7 @@ def main(argv=None):
     ap.add_argument("--url", default=os.environ.get("SWARM_LLM_URL", "http://127.0.0.1:11434"))
     ap.add_argument("--model", default=os.environ.get("SWARM_LLM_MODEL", ""))
     ap.add_argument("--key-env", default="", help="name of the environment variable that holds the API key")
-    ap.add_argument("--ctx", type=int, default=32768, help="context size in tokens (sent to Ollama as num_ctx)")
+    ap.add_argument("--ctx", type=int, default=int(os.environ.get("SWARM_LLM_CTX", 32768)), help="context size in tokens (sent to Ollama as num_ctx)")
     ap.add_argument("--max-tokens", type=int, default=6000, help="most tokens the model may write in one turn (stops a runaway)")
     ap.add_argument("--think", default="low", help="thinking level (low, medium, high, true, false; empty: the model's default)")
     ap.add_argument("--read-budget", type=int, default=12, help="reads before the model is told to decide")
